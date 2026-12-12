@@ -4,7 +4,13 @@ import { join, resolve, sep } from "path";
 const publicDir = join(import.meta.dir, "public");
 
 const esc = (v) =>
-  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  String(v ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
+
+// Allow only bare <i> and </i> formatting tags stored in ord.db definitions/etymology.
+const escRich = (v) => esc(v).replace(/&lt;(\/?i)&gt;/gi, "<$1>");
 
 const db = new Database(join(import.meta.dir, "ord.db"), { readonly: true });
 
@@ -56,11 +62,14 @@ function weekNumber(date) {
   return Math.ceil(((target - yearStart) / 86400000 + 1) / 7);
 }
 
-function search(word, dicts) {
+function search(rawWord, dicts) {
+  const word = rawWord.slice(0, 100);
+  const ftsToken = word.replace(/[^\p{L}\p{N}-]/gu, "");
+  const likeEscaped = word.replace(/[\\%_]/g, "\\$&");
   const words = [];
   for (const dict of dicts) {
     let row = db.query("SELECT * FROM words WHERE word = ? AND dictionary = ? LIMIT 1").get(word, dict);
-    if (!row) {
+    if (!row && ftsToken) {
       row = db
         .query(
           `
@@ -70,10 +79,12 @@ function search(word, dicts) {
         LIMIT 1
       `,
         )
-        .get(`${word}*`, dict);
+        .get(`"${ftsToken}"*`, dict);
     }
     if (!row) {
-      row = db.query("SELECT * FROM words WHERE word LIKE ? AND dictionary = ? LIMIT 1").get(`%${word}%`, dict);
+      row = db
+        .query("SELECT * FROM words WHERE word LIKE ? ESCAPE '\\' AND dictionary = ? LIMIT 1")
+        .get(`%${likeEscaped}%`, dict);
     }
     if (row) words.push(parseWord(row));
   }
@@ -89,7 +100,7 @@ function renderDefinitions(data, indent = 1, dict = "bm") {
       .map((item) =>
         typeof item === "object" && item !== null
           ? renderDefinitions(item, indent, dict)
-          : `<div class="definition" style="--indent: ${indent};">${item}</div>`,
+          : `<div class="definition" style="--indent: ${indent};">${escRich(item)}</div>`,
       )
       .join("");
   }
@@ -97,11 +108,11 @@ function renderDefinitions(data, indent = 1, dict = "bm") {
     let result = "";
     for (const [key, value] of Object.entries(data)) {
       indent += 1;
-      result += `<div class="define" style="--indent: ${indent};"><b>${t(key)}</b></div>`;
+      result += `<div class="define" style="--indent: ${indent};"><b>${esc(t(key))}</b></div>`;
       if (key === "underartikkel") {
         for (const el of value) {
           result += `<div class="definition" style="--indent: ${indent};">
-            <a href="https://ordbokene.no/nob/${dict}/${el.id}" target="_blank">${el.word}</a>
+            <a href="https://ordbokene.no/nob/${esc(dict)}/${esc(el.id)}" target="_blank" rel="noopener noreferrer">${esc(el.word)}</a>
           </div>`;
           result += renderDefinitions(el.definitions, indent, dict);
         }
@@ -111,7 +122,7 @@ function renderDefinitions(data, indent = 1, dict = "bm") {
     }
     return result;
   }
-  return `<div class="definition" style="--indent: ${indent};">${data}</div>`;
+  return `<div class="definition" style="--indent: ${indent};">${escRich(data)}</div>`;
 }
 
 function renderWord(word) {
@@ -124,23 +135,23 @@ function renderWord(word) {
     <section>
       <div class="top">
         <div class="words">
-          <div class="word">${word.word}</div>
-          ${word.pronunciation?.length > 0 ? `<div class="pronunciation">[${word.pronunciation}]</div>` : ""}
+          <div class="word">${esc(word.word)}</div>
+          ${word.pronunciation?.length > 0 ? `<div class="pronunciation">[${esc(word.pronunciation)}]</div>` : ""}
         </div>
-        <div class="group">${word.wordgroup?.includes(",") ? word.wordgroup.split(",")[0] : word.wordgroup}</div>
+        <div class="group">${esc(word.wordgroup?.includes(",") ? word.wordgroup.split(",")[0] : word.wordgroup)}</div>
       </div>`;
 
   for (const etym of word.etymology ?? []) {
-    html += `<div class="etymology">${etym}</div>`;
+    html += `<div class="etymology">${escRich(etym)}</div>`;
   }
   html += `<hr />`;
 
   for (const [type, values] of Object.entries(word.definitions ?? {})) {
-    html += `<div class="define"><b>${t(type)}</b></div>`;
+    html += `<div class="define"><b>${esc(t(type))}</b></div>`;
     if (type === "underartikkel") {
       for (const el of values) {
         html += `<div class="define" style="--indent: 2;">
-          <a href="https://ordbokene.no/nob/${word.dictionary}/${el.id}" target="_blank">${el.word}</a>
+          <a href="https://ordbokene.no/nob/${esc(word.dictionary)}/${esc(el.id)}" target="_blank" rel="noopener noreferrer">${esc(el.word)}</a>
         </div>`;
         html += renderDefinitions(el.definitions, 1, word.dictionary);
       }
@@ -215,7 +226,7 @@ function renderWord(word) {
         .trim();
 
     html += `
-      <button class="toggleInflection" id="toggleInflection-${word.dictionary}" onclick="toggleInflection('${word.dictionary}')">bøying</button>
+      <button class="toggleInflection" id="toggleInflection-${esc(word.dictionary)}" onclick="toggleInflection('${esc(word.dictionary)}')">bøying</button>
       <script>
       function toggleInflection(id) {
         const btn = document.getElementById('toggleInflection-' + id);
@@ -224,15 +235,15 @@ function renderWord(word) {
         tbl.style.display = tbl.style.display === 'table' ? 'none' : 'table';
       }
       </script>
-      <table class="inflection" style="display: none;" id="inflection-${word.dictionary}">
+      <table class="inflection" style="display: none;" id="inflection-${esc(word.dictionary)}">
         <tbody>
           ${word.inflection[0]
             .map((inflect) => {
               const tagStr = inflect.tags?.join(" ") ?? "";
               if (inflect.word_form && !tagStr.includes(" Pass")) {
                 return `<tr>
-                <td class="word-cell">${inflect.word_form}</td>
-                <td class="form-cell">${processTag(tagStr)}</td>
+                <td class="word-cell">${esc(inflect.word_form)}</td>
+                <td class="form-cell">${esc(processTag(tagStr))}</td>
               </tr>`;
               }
               return "";
@@ -275,7 +286,7 @@ function renderPage({ words, dictionary, date, week, day, error }) {
     <header>
       ${
         day && week && date
-          ? `<div>${day.charAt(0).toUpperCase() + day.slice(1)}</div><div>•</div><div>Uke ${week}</div><div>•</div><div>${date}</div>`
+          ? `<div>${esc(day.charAt(0).toUpperCase() + day.slice(1))}</div><div>•</div><div>Uke ${esc(week)}</div><div>•</div><div>${esc(date)}</div>`
           : day
             ? `<div>Søkte etter <b>${esc(day)}</b>.</div>`
             : `<div></div>`
@@ -288,17 +299,20 @@ function renderPage({ words, dictionary, date, week, day, error }) {
           ? words
               .map((item) => {
                 const dictName = { bm: "bokmåls", nn: "nynorsk" }[item.dictionary];
+                const d = esc(item.dictionary);
+                const id = esc(item.id);
+                const w = esc(item.word);
                 const heading =
                   day && week && date
-                    ? `Dagens ${dictName}ord: <b><a href="https://ordbokene.no/nob/${item.dictionary}/${item.id}" target="_blank">${item.word}</a></b>.`
+                    ? `Dagens ${dictName}ord: <b><a href="https://ordbokene.no/nob/${d}/${id}" target="_blank" rel="noopener noreferrer">${w}</a></b>.`
                     : day
-                      ? `Fant ord: <b><a href="https://ordbokene.no/nob/${item.dictionary}/${item.id}" target="_blank">${item.word}</a></b> i ${dictName}ordboka.`
-                      : `Tilfeldig ord: <b><a href="https://ordbokene.no/nob/${item.dictionary}/${item.id}" target="_blank">${item.word}</a></b> i ${dictName}ordboka.`;
+                      ? `Fant ord: <b><a href="https://ordbokene.no/nob/${d}/${id}" target="_blank" rel="noopener noreferrer">${w}</a></b> i ${dictName}ordboka.`
+                      : `Tilfeldig ord: <b><a href="https://ordbokene.no/nob/${d}/${id}" target="_blank" rel="noopener noreferrer">${w}</a></b> i ${dictName}ordboka.`;
                 return `<div class="heading">${heading}</div>${renderWord(item)}`;
               })
               .join("")
           : error
-            ? `<section><div class="message">Noe gikk galt: ${esc(error)}</div></section>`
+            ? `<section><div class="message">Noe gikk galt.</div></section>`
             : `<section><div class="message">Fant ikke dette ordet i databasen.</div></section>`
       }
     </main>
@@ -329,9 +343,9 @@ function renderPage({ words, dictionary, date, week, day, error }) {
     </div>
 
     <footer>
-      <div>av <a href="https://dilettant.no" target="_blank">hallvard</a></div>
+      <div>av <a href="https://dilettant.no" target="_blank" rel="noopener noreferrer">hallvard</a></div>
       <div id="theme">mørkt</div>
-      <a href="https://github.com/hallvardnmbu/ord" target="_blank">kildekode</a>
+      <a href="https://github.com/hallvardnmbu/ord" target="_blank" rel="noopener noreferrer">kildekode</a>
     </footer>
 
     <script>
@@ -364,10 +378,13 @@ function renderPage({ words, dictionary, date, week, day, error }) {
 
 const html = { headers: { "Content-Type": "text/html" } };
 
+const ALLOWED_DICTS = new Set(["bm", "nn", "bm,nn"]);
+
 export default function ord(request) {
   const url = new URL(request.url);
   const { pathname, searchParams } = url;
-  const dictionary = searchParams.get("dictionary") || "bm,nn";
+  const rawDict = searchParams.get("dictionary") || "bm,nn";
+  const dictionary = ALLOWED_DICTS.has(rawDict) ? rawDict : "bm,nn";
   const dicts = dictionary.split(",");
 
   if (pathname === "/") {
@@ -382,7 +399,8 @@ export default function ord(request) {
       });
       return new Response(renderPage({ words, dictionary, date: t, week, day, error: null }), html);
     } catch (e) {
-      return new Response(renderPage({ words: [], dictionary, date: t, week, day, error: e.message }), html);
+      console.error(e);
+      return new Response(renderPage({ words: [], dictionary, date: t, week, day, error: true }), html);
     }
   }
 
@@ -393,10 +411,8 @@ export default function ord(request) {
       const words = search(word, dicts);
       return new Response(renderPage({ words, dictionary, date: null, week: null, day: word, error: null }), html);
     } catch (e) {
-      return new Response(
-        renderPage({ words: [], dictionary, date: null, week: null, day: word, error: e.message }),
-        html,
-      );
+      console.error(e);
+      return new Response(renderPage({ words: [], dictionary, date: null, week: null, day: word, error: true }), html);
     }
   }
 
@@ -411,10 +427,8 @@ export default function ord(request) {
       });
       return new Response(renderPage({ words, dictionary, date: null, week: null, day: null, error: null }), html);
     } catch (e) {
-      return new Response(
-        renderPage({ words: [], dictionary, date: null, week: null, day: null, error: e.message }),
-        html,
-      );
+      console.error(e);
+      return new Response(renderPage({ words: [], dictionary, date: null, week: null, day: null, error: true }), html);
     }
   }
 
